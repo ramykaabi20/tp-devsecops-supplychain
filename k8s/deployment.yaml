@@ -30,7 +30,7 @@ spec:
               valueFrom:
                 secretKeyRef: {name: webapp-secrets, key: PAYMENT_API_KEY}
           securityContext:
-            privileged: false
+            privileged: true
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             runAsNonRoot: true
