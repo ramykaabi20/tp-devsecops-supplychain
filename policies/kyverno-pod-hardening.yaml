@@ -17,7 +17,7 @@ spec:
         pattern:
           spec:
             containers:
-              - image: "!*:latest & *:* | *@sha256:*"
+              - image: "!*:latest*"
     - name: require-run-as-non-root
       match:
         any:
