@@ -1,0 +1,4 @@
+<!doctype html><html><head><meta charset="utf-8"><title>TP DevSecOps</title></head>
+<body><h1>TP DevSecOps - Supply Chain</h1><ul id="l"></ul>
+<script>fetch('/api/items').then(r=>r.json()).then(d=>{for(const i of d.items){const li=document.createElement('li');li.textContent=i.name;document.getElementById('l').appendChild(li)}})</script>
+</body></html>

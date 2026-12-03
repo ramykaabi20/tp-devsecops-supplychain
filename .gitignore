@@ -1,0 +1,6 @@
+*.key
+*.agekey
+keys/
+__pycache__/
+sbom*.json
+reports/
