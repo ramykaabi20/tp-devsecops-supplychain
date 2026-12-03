@@ -1,0 +1,6 @@
+title = "gitleaks config TP DevSecOps"
+[extend]
+useDefault = true
+[allowlist]
+description = "Fichiers chiffres SOPS (contenu ENC[...] non sensible)"
+paths = ['''secrets/.*\.yaml''']

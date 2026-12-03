@@ -1,0 +1,4 @@
+creation_rules:
+  - path_regex: webapp-secrets\.yaml$
+    encrypted_regex: '^(data|stringData)$'
+    age: age1rx4yfg48heu04px59zxvk8newxtg84rj2utsakehkny5fngg9vxskmphfu

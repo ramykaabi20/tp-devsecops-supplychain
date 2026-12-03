@@ -1,0 +1,54 @@
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: pod-hardening
+  annotations:
+    policies.kyverno.io/title: Durcissement des Pods (non-root, non privilegie, pas de :latest)
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: disallow-latest-tag
+      match:
+        any:
+          - resources: {kinds: [Pod], namespaces: [app]}
+      validate:
+        message: "Le tag mutable ':latest' (ou l'absence de tag) est interdit : utilisez une version immuable ou un digest."
+        pattern:
+          spec:
+            containers:
+              - image: "!*:latest & *:* | *@sha256:*"
+    - name: require-run-as-non-root
+      match:
+        any:
+          - resources: {kinds: [Pod], namespaces: [app]}
+      validate:
+        message: "Execution en root interdite : runAsNonRoot doit etre true et runAsUser != 0."
+        anyPattern:
+          - spec:
+              securityContext:
+                runAsNonRoot: true
+                =(runAsUser): ">0"
+              containers:
+                - =(securityContext):
+                    =(runAsNonRoot): true
+                    =(runAsUser): ">0"
+          - spec:
+              containers:
+                - securityContext:
+                    runAsNonRoot: true
+                    =(runAsUser): ">0"
+    - name: disallow-privileged-and-escalation
+      match:
+        any:
+          - resources: {kinds: [Pod], namespaces: [app]}
+      validate:
+        message: "Conteneurs privilegies / escalade de privileges interdits ; capabilities doivent etre drop ALL."
+        pattern:
+          spec:
+            containers:
+              - securityContext:
+                  =(privileged): false
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]

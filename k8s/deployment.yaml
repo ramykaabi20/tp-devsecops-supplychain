@@ -3,6 +3,7 @@ kind: Deployment
 metadata:
   name: webapp
   namespace: app
+  labels: {app: webapp}
 spec:
   replicas: 1
   selector:
@@ -11,13 +12,39 @@ spec:
     metadata:
       labels: {app: webapp}
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: webapp
-          image: ghcr.io/ramykaabi20/tp-devsecops-supplychain:latest
+          # Version immuable ; le pipeline CI remplace par le digest SHA-256 signe
+          image: ghcr.io/ramykaabi20/tp-devsecops-supplychain:1.0.0
+          imagePullPolicy: Always
           ports: [{containerPort: 8080}]
           env:
             - name: PAYMENT_API_KEY
-              value: "***REMOVED***"
+              valueFrom:
+                secretKeyRef: {name: webapp-secrets, key: PAYMENT_API_KEY}
           securityContext:
-            privileged: true
-            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 250m, memory: 256Mi}
+          livenessProbe:
+            httpGet: {path: /api/health, port: 8080}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8080}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

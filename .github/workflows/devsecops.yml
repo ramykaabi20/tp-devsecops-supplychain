@@ -1,0 +1,132 @@
+name: DevSecOps Supply Chain
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/ramykaabi20/tp-devsecops-supplychain
+  GITLEAKS_VERSION: 8.30.1
+  TRIVY_VERSION: 0.76.2
+
+jobs:
+  # 1) Secrets : bloquant, analyse de TOUT l'historique Git
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Installer Gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+          sudo mv gitleaks /usr/local/bin/
+      - name: Gitleaks - historique complet des commits
+        run: gitleaks git --redact -v --report-format json --report-path gitleaks-report.json .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: gitleaks-report, path: gitleaks-report.json}
+
+  # 2) IaC : echec si HIGH/CRITICAL, AVANT toute construction d'image
+  iac-scan:
+    needs: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer Trivy
+        run: |
+          curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz trivy
+          sudo mv trivy /usr/local/bin/
+      - name: Trivy config (bloquant HIGH/CRITICAL)
+        run: trivy config --severity HIGH,CRITICAL --exit-code 1 k8s/
+      - name: Checkov (rapport complementaire)
+        run: |
+          pip install -q checkov
+          checkov -d k8s --framework kubernetes --soft-fail -o cli -o json --output-file-path console,reports
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: checkov-report, path: reports/}
+
+  # 3) Controles applicatifs : SAST + SCA
+  sast-sca:
+    needs: iac-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: SAST (Bandit)
+        run: |
+          pip install -q bandit
+          bandit -r app -ll
+      - name: SCA (Trivy fs - dependances)
+        run: |
+          curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz trivy
+          ./trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 app/
+
+  # 4) Build -> scan image -> SBOM -> signature Cosign
+  build-sign:
+    needs: sast-sca
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build & push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:1.0.${{ github.run_number }}
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+      - name: Scan de l'image (Trivy, bloquant CRITICAL)
+        run: |
+          curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -xz trivy
+          ./trivy image --severity CRITICAL --ignore-unfixed --exit-code 1 "${IMAGE}@${{ steps.build.outputs.digest }}"
+      - name: SBOM CycloneDX (Syft)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with: {name: sbom-cyclonedx, path: sbom.cyclonedx.json}
+      - uses: sigstore/cosign-installer@v3
+        with: {cosign-release: 'v2.4.3'}
+      - name: Signature Cosign + attestation SBOM
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          REF="${IMAGE}@${{ steps.build.outputs.digest }}"
+          cosign sign --yes --tlog-upload=false --key env://COSIGN_PRIVATE_KEY "$REF"
+          cosign attest --yes --tlog-upload=false --key env://COSIGN_PRIVATE_KEY --type cyclonedx --predicate sbom.cyclonedx.json "$REF"
+          cosign verify --key cosign.pub --insecure-ignore-tlog=true "$REF"
+
+  # 5) Rendu du manifeste de deploiement epingle par digest
+  deploy-manifest:
+    needs: build-sign
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Epingler l'image signee par digest SHA-256
+        run: |
+          sed -i "s#image: .*tp-devsecops-supplychain.*#image: ${IMAGE}@${{ needs.build-sign.outputs.digest }}#" k8s/deployment.yaml
+          grep "image:" k8s/deployment.yaml
+      - uses: actions/upload-artifact@v4
+        with: {name: k8s-manifests, path: k8s/}
